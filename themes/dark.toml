@@ -1,0 +1,47 @@
+# Mismari theme. Colours are "#RRGGBB" or "#RRGGBBAA" (AA = opacity).
+# Sizes are in pixels at 100% display scaling. Any key you delete falls back
+# to the built-in default. Changes apply as soon as you save.
+
+name = "Dark"
+
+[font]
+# File names from C:\Windows\Fonts (or a full path to any .ttf/.otf).
+regular = "segoeui.ttf"
+bold = "seguisb.ttf"
+size = 15.0
+
+[bar]
+background = "#202124F5"
+border = "#FFFFFF1A"
+border_width = 1.0
+radius = 14.0
+padding = 4.0
+shadow = true
+shadow_color = "#00000066"
+shadow_size = 10.0
+gap_to_caret = 6.0
+
+[chip]
+height = 34.0
+min_width = 84.0
+max_width = 200.0
+gap = 2.0
+radius = 10.0
+text_padding = 18.0
+text = "#E3E3E3"
+best_text = "#8AB4F8"
+best_bold = true
+hover_background = "#FFFFFF1A"
+divider = "#FFFFFF24"
+show_hints = true
+hint_text = "#FFFFFF5C"
+hint_size = 9.5
+
+[bubble]
+size = 44.0
+on = "#3B78F2"
+off = "#5F6368"
+icon = "#FFFFFF"
+border = "#FFFFFF40"
+border_width = 1.5
+shadow = true
