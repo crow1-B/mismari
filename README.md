@@ -136,6 +136,24 @@ VS Code do.
 
 Drag it by its title bar. `Esc` closes it.
 
+### Themes
+
+Five themes are built in. Pick one in the window's **Look** tab or from the
+right-click menu.
+
+| Christmas Pixel | Night Arcade |
+|---|---|
+| <img src="docs/preview-christmas.png" width="300"> | <img src="docs/preview-arcade.png" width="300"> |
+| **Fimbulwinter** | **Midnight** |
+| <img src="docs/preview-fimbulwinter.png" width="300"> | <img src="docs/preview-dark.png" width="300"> |
+| **Paper** | |
+| <img src="docs/preview-light.png" width="300"> | |
+
+<img src="docs/window-fimbulwinter.png" alt="The Mismari window in the Fimbulwinter theme" width="560">
+
+Fimbulwinter's runes are Elder Futhark and read *"every masterpiece starts
+unskilled"*. To carve your own words, change `rune_text` in its theme file.
+
 ## Making it yours
 
 Everything lives in `%APPDATA%\Mismari`. Saved changes apply within a
@@ -194,19 +212,6 @@ notched corners, a `texture` (`knit` or `scanlines`), scattered `dots`, a top
 colours the Mismari window. Fonts can be any `.ttf`/`.otf` in
 `C:\Windows\Fonts`, a full path, or the built-in `builtin:pixelify` and
 `builtin:pixelify-bold`.
-
-| Christmas Pixel | Night Arcade |
-|---|---|
-| <img src="docs/preview-christmas.png" width="300"> | <img src="docs/preview-arcade.png" width="300"> |
-| **Fimbulwinter** | **Midnight** |
-| <img src="docs/preview-fimbulwinter.png" width="300"> | <img src="docs/preview-dark.png" width="300"> |
-| **Paper** | |
-| <img src="docs/preview-light.png" width="300"> | |
-
-<img src="docs/window-fimbulwinter.png" alt="The Mismari window in the Fimbulwinter theme" width="560">
-
-Fimbulwinter's runes are Elder Futhark and read *"every masterpiece starts
-unskilled"*. To carve your own words, change `rune_text` in its theme file.
 
 </details>
 
