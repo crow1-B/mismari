@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    RegisterHotKey, ReleaseCapture, SetCapture, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
+    RegisterHotKey, ReleaseCapture, SetCapture, SetFocus, TrackMouseEvent, UnregisterHotKey, HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT,
     MOD_SHIFT, MOD_WIN, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -22,7 +22,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     IDC_ARROW, IDC_HAND, MA_NOACTIVATE, MSG, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE, SW_SHOWNOACTIVATE, ULW_ALPHA,
     WINDOW_EX_STYLE, WM_APP, WM_CAPTURECHANGED, WM_CONTEXTMENU, WM_ENDSESSION, WM_HOTKEY, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
     WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCCREATE, WM_NCDESTROY, WM_RBUTTONUP, WM_TIMER, WNDCLASSEXW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_EX_APPWINDOW, WS_MINIMIZEBOX, WS_SYSMENU, WINDOW_STYLE, WM_CHAR, WM_KEYDOWN, WM_MOUSEWHEEL,
+    WM_ACTIVATE, WM_CLOSE, WM_NCLBUTTONDOWN, HTCAPTION, SendMessageW, SW_SHOWNORMAL, SW_MINIMIZE, SW_RESTORE, IsIconic, LoadIconW, WM_SETICON,
+    ICON_BIG, ICON_SMALL, WM_SYSKEYDOWN, WM_SETCURSOR, SetCursor, IDC_IBEAM, HTCLIENT,
 };
 
 use crate::{wide, Rect};
@@ -70,6 +72,19 @@ pub enum Event {
     Tray(TrayMouse),
     TaskbarCreated,
     EndSession,
+    /// A typed character (app windows only).
+    Char(u32),
+    KeyDown {
+        vk: u16,
+    },
+    /// Mouse wheel; positive = away from the user. x, y in screen pixels.
+    Wheel {
+        delta: i32,
+        x: i32,
+        y: i32,
+    },
+    Activate(bool),
+    Close,
 }
 
 /// Returns true when the event was handled.
@@ -77,12 +92,73 @@ pub type Handler = Box<dyn FnMut(Event) -> bool>;
 
 struct Slot {
     handler: RefCell<Handler>,
+    activatable: bool,
+}
+
+thread_local! {
+    static TEXT_CURSOR: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Show the text cursor (I-beam) instead of the arrow over app windows.
+pub fn set_text_cursor(on: bool) {
+    TEXT_CURSOR.with(|c| c.set(on));
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Window(HWND);
 
+struct Surface {
+    w: u32,
+    h: u32,
+    dc: windows::Win32::Graphics::Gdi::HDC,
+    bmp: windows::Win32::Graphics::Gdi::HBITMAP,
+    old: windows::Win32::Graphics::Gdi::HGDIOBJ,
+    bits: *mut u8,
+}
+
+impl Surface {
+    fn new(w: u32, h: u32) -> Option<Surface> {
+        unsafe {
+            let screen = GetDC(None);
+            let dc = CreateCompatibleDC(Some(screen));
+            ReleaseDC(None, screen);
+            let bmi = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w as i32,
+                    biHeight: -(h as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB.0,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut bits: *mut c_void = std::ptr::null_mut();
+            match CreateDIBSection(Some(dc), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
+                Ok(bmp) if !bits.is_null() => {
+                    let old = SelectObject(dc, bmp.into());
+                    Some(Surface { w, h, dc, bmp, old, bits: bits as *mut u8 })
+                }
+                _ => {
+                    let _ = DeleteDC(dc);
+                    None
+                }
+            }
+        }
+    }
+
+    fn free(self) {
+        unsafe {
+            SelectObject(self.dc, self.old);
+            let _ = DeleteObject(self.bmp.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
 thread_local! {
+    static SURFACES: RefCell<std::collections::HashMap<isize, Surface>> = RefCell::new(std::collections::HashMap::new());
     static REGISTERED: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
     static TASKBAR_CREATED: u32 = unsafe { RegisterWindowMessageW(PCWSTR(wide("TaskbarCreated").as_ptr())) };
 }
@@ -110,8 +186,19 @@ fn register_class(name: &str, hand_cursor: bool) {
 }
 
 fn create(class: &str, ex: WINDOW_EX_STYLE, hand: bool, handler: Handler) -> windows::core::Result<Window> {
+    create_styled(class, ex, WS_POPUP, hand, false, handler)
+}
+
+fn create_styled(
+    class: &str,
+    ex: WINDOW_EX_STYLE,
+    style: WINDOW_STYLE,
+    hand: bool,
+    activatable: bool,
+    handler: Handler,
+) -> windows::core::Result<Window> {
     register_class(class, hand);
-    let slot = Box::into_raw(Box::new(Slot { handler: RefCell::new(handler) }));
+    let slot = Box::into_raw(Box::new(Slot { handler: RefCell::new(handler), activatable }));
     let wclass = wide(class);
     let hwnd = unsafe {
         let hinst = GetModuleHandleW(None).unwrap_or_default();
@@ -119,7 +206,7 @@ fn create(class: &str, ex: WINDOW_EX_STYLE, hand: bool, handler: Handler) -> win
             ex,
             PCWSTR(wclass.as_ptr()),
             PCWSTR(wclass.as_ptr()),
-            WS_POPUP,
+            style,
             0,
             0,
             1,
@@ -150,6 +237,22 @@ pub fn create_overlay(class: &str, handler: Handler) -> windows::core::Result<Wi
     create(class, WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, true, handler)
 }
 
+/// A normal window with its own taskbar button that takes keyboard focus,
+/// drawn entirely by us (per-pixel alpha, no system frame).
+pub fn create_app_window(class: &str, title: &str, handler: Handler) -> windows::core::Result<Window> {
+    let w = create_styled(class, WS_EX_LAYERED | WS_EX_APPWINDOW, WS_POPUP | WS_MINIMIZEBOX | WS_SYSMENU, false, true, handler)?;
+    unsafe {
+        let t = wide(title);
+        let _ = windows::Win32::UI::WindowsAndMessaging::SetWindowTextW(w.0, PCWSTR(t.as_ptr()));
+        let hinst = GetModuleHandleW(None).unwrap_or_default();
+        if let Ok(icon) = LoadIconW(Some(hinst.into()), PCWSTR(1 as *const u16)) {
+            SendMessageW(w.0, WM_SETICON, Some(WPARAM(ICON_BIG as usize)), Some(LPARAM(icon.0 as isize)));
+            SendMessageW(w.0, WM_SETICON, Some(WPARAM(ICON_SMALL as usize)), Some(LPARAM(icon.0 as isize)));
+        }
+    }
+    Ok(w)
+}
+
 fn lparam_xy(l: LPARAM) -> (i32, i32) {
     ((l.0 & 0xFFFF) as i16 as i32, ((l.0 >> 16) & 0xFFFF) as i16 as i32)
 }
@@ -166,6 +269,11 @@ fn translate(msg: u32, w: WPARAM, l: LPARAM) -> Option<Event> {
         WM_TIMER => Event::Timer(w.0),
         WM_HOTKEY => Event::Hotkey(w.0 as i32),
         WM_ENDSESSION if w.0 != 0 => Event::EndSession,
+        WM_CHAR => Event::Char(w.0 as u32),
+        WM_KEYDOWN | WM_SYSKEYDOWN => Event::KeyDown { vk: w.0 as u16 },
+        WM_MOUSEWHEEL => Event::Wheel { delta: ((w.0 >> 16) & 0xFFFF) as i16 as i32, x, y },
+        WM_ACTIVATE => Event::Activate((w.0 & 0xFFFF) != 0),
+        WM_CLOSE => Event::Close,
         TRAY_CALLBACK => match (l.0 & 0xFFFF) as u32 {
             WM_LBUTTONUP => Event::Tray(TrayMouse::Left),
             WM_RBUTTONUP | WM_CONTEXTMENU => Event::Tray(TrayMouse::Right),
@@ -185,10 +293,17 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, w: WPARAM, l: LPARAM) ->
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, cs.lpCreateParams as isize);
             return DefWindowProcW(hwnd, msg, w, l);
         }
-        if msg == WM_MOUSEACTIVATE {
+        let slot = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Slot;
+        let activatable = !slot.is_null() && (*slot).activatable;
+        if msg == WM_MOUSEACTIVATE && !activatable {
             return LRESULT(MA_NOACTIVATE as isize);
         }
-        let slot = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut Slot;
+        if msg == WM_SETCURSOR && activatable && (l.0 & 0xFFFF) as u32 == HTCLIENT && TEXT_CURSOR.with(|c| c.get()) {
+            if let Ok(c) = LoadCursorW(None, IDC_IBEAM) {
+                SetCursor(Some(c));
+                return LRESULT(1);
+            }
+        }
         if msg == WM_NCDESTROY {
             if !slot.is_null() {
                 SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
@@ -221,58 +336,67 @@ impl Window {
     }
 
     /// Replaces the window's pixels (premultiplied BGRA, `w*h*4` bytes) and
-    /// moves it to (`x`, `y`) in one step.
+    /// moves it to (`x`, `y`) in one step. The bitmap is kept between calls
+    /// and reused while the size stays the same.
+    /// Like [`update_layered`](Self::update_layered) but takes premultiplied
+    /// RGBA and swaps to BGRA while copying, saving a buffer and a pass.
+    pub fn update_layered_rgba(&self, x: i32, y: i32, w: u32, h: u32, rgba: &[u8]) -> bool {
+        self.update_inner(x, y, w, h, rgba, true)
+    }
+
     pub fn update_layered(&self, x: i32, y: i32, w: u32, h: u32, bgra: &[u8]) -> bool {
+        self.update_inner(x, y, w, h, bgra, false)
+    }
+
+    fn update_inner(&self, x: i32, y: i32, w: u32, h: u32, bgra: &[u8], swap: bool) -> bool {
         if w == 0 || h == 0 || bgra.len() < (w * h * 4) as usize {
             return false;
         }
-        unsafe {
-            let screen = GetDC(None);
-            let mem = CreateCompatibleDC(Some(screen));
-            let bmi = BITMAPINFO {
-                bmiHeader: BITMAPINFOHEADER {
-                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
-                    biWidth: w as i32,
-                    biHeight: -(h as i32),
-                    biPlanes: 1,
-                    biBitCount: 32,
-                    biCompression: BI_RGB.0,
-                    ..Default::default()
-                },
-                ..Default::default()
-            };
-            let mut bits: *mut c_void = std::ptr::null_mut();
-            let ok = match CreateDIBSection(Some(mem), &bmi, DIB_RGB_COLORS, &mut bits, None, 0) {
-                Ok(bmp) if !bits.is_null() => {
-                    std::ptr::copy_nonoverlapping(bgra.as_ptr(), bits as *mut u8, (w * h * 4) as usize);
-                    let old = SelectObject(mem, bmp.into());
-                    let blend = BLENDFUNCTION {
-                        BlendOp: AC_SRC_OVER as u8,
-                        BlendFlags: 0,
-                        SourceConstantAlpha: 255,
-                        AlphaFormat: AC_SRC_ALPHA as u8,
-                    };
-                    let r = UpdateLayeredWindow(
-                        self.0,
-                        Some(screen),
-                        Some(&POINT { x, y }),
-                        Some(&SIZE { cx: w as i32, cy: h as i32 }),
-                        Some(mem),
-                        Some(&POINT { x: 0, y: 0 }),
-                        COLORREF(0),
-                        Some(&blend),
-                        ULW_ALPHA,
-                    );
-                    SelectObject(mem, old);
-                    let _ = DeleteObject(bmp.into());
-                    r.is_ok()
+        SURFACES.with(|map| {
+            let mut map = map.borrow_mut();
+            let key = self.raw();
+            let reuse = map.get(&key).is_some_and(|s| s.w == w && s.h == h);
+            if !reuse {
+                if let Some(old) = map.remove(&key) {
+                    old.free();
                 }
-                _ => false,
-            };
-            let _ = DeleteDC(mem);
-            ReleaseDC(None, screen);
-            ok
-        }
+                match Surface::new(w, h) {
+                    Some(s) => {
+                        map.insert(key, s);
+                    }
+                    None => return false,
+                }
+            }
+            let surf = &map[&key];
+            unsafe {
+                let n = (w * h * 4) as usize;
+                if swap {
+                    let dst = std::slice::from_raw_parts_mut(surf.bits, n);
+                    for (d, s) in dst.chunks_exact_mut(4).zip(bgra[..n].chunks_exact(4)) {
+                        d[0] = s[2];
+                        d[1] = s[1];
+                        d[2] = s[0];
+                        d[3] = s[3];
+                    }
+                } else {
+                    std::ptr::copy_nonoverlapping(bgra.as_ptr(), surf.bits, n);
+                }
+                let blend =
+                    BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
+                UpdateLayeredWindow(
+                    self.0,
+                    None,
+                    Some(&POINT { x, y }),
+                    Some(&SIZE { cx: w as i32, cy: h as i32 }),
+                    Some(surf.dc),
+                    Some(&POINT { x: 0, y: 0 }),
+                    COLORREF(0),
+                    Some(&blend),
+                    ULW_ALPHA,
+                )
+                .is_ok()
+            }
+        })
     }
 
     /// Shows without activating, on top of other topmost windows.
@@ -363,6 +487,37 @@ impl Window {
         };
         unsafe {
             let _ = TrackMouseEvent(&mut t);
+        }
+    }
+
+    /// Shows a normal window, brings it to the front and gives it focus.
+    pub fn show_active(&self) {
+        unsafe {
+            if IsIconic(self.0).as_bool() {
+                let _ = ShowWindow(self.0, SW_RESTORE);
+            } else {
+                let _ = ShowWindow(self.0, SW_SHOWNORMAL);
+            }
+            let _ = SetForegroundWindow(self.0);
+            let _ = SetFocus(Some(self.0));
+        }
+    }
+
+    pub fn minimize(&self) {
+        unsafe {
+            let _ = ShowWindow(self.0, SW_MINIMIZE);
+        }
+    }
+
+    pub fn is_minimized(&self) -> bool {
+        unsafe { IsIconic(self.0).as_bool() }
+    }
+
+    /// Lets the user drag the window, as if they grabbed a title bar.
+    pub fn begin_move(&self) {
+        unsafe {
+            let _ = ReleaseCapture();
+            SendMessageW(self.0, WM_NCLBUTTONDOWN, Some(WPARAM(HTCAPTION as usize)), Some(LPARAM(0)));
         }
     }
 

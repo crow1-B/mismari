@@ -1,0 +1,115 @@
+# Mismari theme. Colours are "#RRGGBB" or "#RRGGBBAA" (AA = opacity).
+# Sizes are in pixels at 100% display scaling. Any key you delete falls back
+# to the built-in default. Changes apply as soon as you save.
+
+name = "Fimbulwinter"
+
+[font]
+regular = "builtin:alegreya"
+bold = "builtin:alegreya-bold"
+size = 13.0
+
+[bar]
+style = "forged"
+background = "#243245"
+background2 = "#172130"
+radius = 7.0
+padding = 6.0
+shadow = true
+shadow_color = "#00000073"
+shadow_size = 10.0
+gap_to_caret = 8.0
+detail = 0.7
+outline = "#070B10"
+outline_width = 1.5
+stripe = "runes"
+stripe_color = "#3A434F"
+stripe_color2 = "#232A33"
+stripe_height = 11.0
+band_line = "#C9A45C"
+rune_text = "ᛖᚠᛖᚱᛁ ᛫ ᛗᚨᛊᛏᛖᚱᛈᛁᛖᚲᛖ ᛫ ᛊᛏᚨᚱᛏᛊ ᛫ ᚢᚾ{ᛊ}ᚲᛁᛚᛚᛖᛞ"
+rune_layout = "once"
+rune_accent = "#FFA45C"
+rune_accent_glow = "#FF7A2FE6"
+rune_accent_scale = 1.45
+rune_color = "#9FDCFF"
+rune_glow = "#7FD3FFCC"
+rune_size = 8.0
+end_caps = "#6B4A32"
+end_cap_stripe = "#4A3020"
+end_cap_shade = "#2A1A0F"
+icicles = "#CFE9F5D9"
+row_divider = "#33465E"
+
+[chip]
+height = 23.0
+min_width = 64.0
+max_width = 180.0
+gap = 5.0
+radius = 4.5
+text_padding = 9.0
+text = "#1A1C2C"
+best_text = "#0B1A28"
+best_bold = true
+hover_background = "#0000001A"
+divider = "#00000000"
+show_hints = true
+hint_text = "#B23C12"
+best_hint_text = "#0E3A55"
+hint_size = 7.0
+hint_font = "builtin:cinzel"
+background = "#E9DFC9"
+best_background = "#7FD3FF"
+drop = 1.5
+drop_color = "#C7B994"
+best_drop_color = "#2A6F96"
+expand_background = "#FF7A2F"
+expand_drop_color = "#B84A17"
+arrow = "#1A1C2C"
+add_outline = "#FF7A2F"
+add_text = "#CFE9F5"
+note_text = "#A9BCCB"
+best_glow = "#7FD3FF8C"
+expand_glow = "#FF7A2F80"
+soft_shadow = "#00000066"
+
+[bubble]
+style = "forged"
+size = 42.0
+frame = "#7FD3FF"
+tile = "#243245"
+tile_off = "#2B3138"
+tile_shade = "#121A24"
+status_on = "#FF7A2F"
+status_off = "#8A8FA3"
+status_outline = "#070B10"
+glow = "#7FD3FF80"
+
+[window]
+outer = "#0E1621"
+outline = "#070B10"
+title = "#20262E"
+title_text = "#E9DFC9"
+stripe = "runes"
+stripe_color = "#3A434F"
+stripe_color2 = "#232A33"
+nav = "#141C26"
+nav_on = "#EFE6D2"
+nav_text = "#CFE0EC"
+nav_text_on = "#1A1C2C"
+body = "#EFE6D2"
+card = "#FFFFFF"
+ink = "#1A1C2C"
+muted = "#5E6372"
+head = "#1F4F73"
+line = "#E1D6BD"
+accent = "#D9541E"
+accent_text = "#FFFFFF"
+accent_shadow = "#8F3510"
+danger = "#C0392B"
+effects = "embers"
+font = "builtin:alegreya"
+font_bold = "builtin:alegreya-bold"
+heading_font = "builtin:cinzel"
+heading_scale = 1.45
+radius = 7.0

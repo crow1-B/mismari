@@ -11,6 +11,9 @@ platform-win.workspace = true
 serde.workspace = true
 toml.workspace = true
 
+[build-dependencies]
+embed-resource = "3"
+
 [target.'cfg(windows)'.dependencies]
 # Only for the error type returned by window creation.
 windows-core = "0.61"

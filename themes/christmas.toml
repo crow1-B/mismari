@@ -1,0 +1,93 @@
+# Mismari theme. Colours are "#RRGGBB" or "#RRGGBBAA" (AA = opacity).
+# Sizes are in pixels at 100% display scaling. Any key you delete falls back
+# to the built-in default. Changes apply as soon as you save.
+
+name = "Christmas Pixel"
+
+[font]
+regular = "builtin:pixelify"
+bold = "builtin:pixelify-bold"
+size = 14.0
+
+[bar]
+style = "pixel"
+background = "#1D4D36"
+padding = 6.0
+gap_to_caret = 6.0
+detail = 0.7
+outline = "#0B0F22"
+outline_width = 3.0
+texture = "knit"
+texture_color = "#235A3F"
+dots = "#F2C14E"
+stripe = "candy"
+stripe_color = "#D9363E"
+stripe_color2 = "#FFFFFF"
+stripe_height = 4.0
+pennants = "#D9363E"
+pennant_tips = "#F2C14E"
+snow_cap = true
+row_divider = "#2F7051"
+
+[chip]
+height = 26.0
+min_width = 64.0
+max_width = 180.0
+gap = 6.0
+text_padding = 10.0
+text = "#1A1C2C"
+best_text = "#FFFFFF"
+best_bold = true
+hover_background = "#0000001F"
+divider = "#00000000"
+show_hints = true
+hint_text = "#1F8A4C"
+best_hint_text = "#FFD9D9"
+hint_size = 6.0
+hint_font = "pixel"
+background = "#F4F1E8"
+best_background = "#D9363E"
+drop = 2.0
+drop_color = "#0F2A1E"
+best_drop_color = "#7A1820"
+expand_background = "#F2C14E"
+expand_drop_color = "#8A6A1C"
+arrow = "#1A1C2C"
+add_outline = "#F2C14E"
+add_text = "#F4F1E8"
+note_text = "#B9D6C4"
+
+[bubble]
+style = "pixel"
+size = 46.0
+frame = "#0B0F22"
+tile = "#1D4D36"
+tile_off = "#3A3F55"
+tile_shade = "#143A28"
+status_on = "#3FE07A"
+status_off = "#8A8FA3"
+status_outline = "#0B0F22"
+
+[window]
+outer = "#141A33"
+outline = "#0B0F22"
+title = "#D9363E"
+title_text = "#FFFFFF"
+stripe = "candy"
+stripe_color = "#D9363E"
+stripe_color2 = "#FFFFFF"
+nav = "#1D4D36"
+nav_on = "#F4F1E8"
+nav_text = "#E6F2EA"
+nav_text_on = "#1A1C2C"
+body = "#F4F1E8"
+card = "#FFFFFF"
+ink = "#1A1C2C"
+muted = "#4A4E63"
+head = "#1D4D36"
+line = "#E2DCCB"
+accent = "#1F8A4C"
+accent_text = "#FFFFFF"
+accent_shadow = "#145C34"
+danger = "#D9363E"
+effects = "snow"

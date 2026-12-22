@@ -21,14 +21,23 @@ use crate::config::{self, Config, Paths, State};
 use crate::log::log;
 use crate::word::{self, Effect, WordBuffer};
 
+mod panel_ui;
+use panel_ui::PanelUi;
+
 pub const APP_NAME: &str = "Mismari";
 pub const MAIN_CLASS: &str = "Mismari.Main";
 const BAR_CLASS: &str = "Mismari.Bar";
 const BUBBLE_CLASS: &str = "Mismari.Bubble";
+const PANEL_CLASS: &str = "Mismari.Window";
 
 const DICTIONARY: &str = include_str!("../../../data/en_freq.txt");
-const THEMES: &[(&str, &str)] =
-    &[("dark", include_str!("../../../themes/dark.toml")), ("light", include_str!("../../../themes/light.toml"))];
+const THEMES: &[(&str, &str)] = &[
+    ("christmas", include_str!("../../../themes/christmas.toml")),
+    ("arcade", include_str!("../../../themes/arcade.toml")),
+    ("fimbulwinter", include_str!("../../../themes/fimbulwinter.toml")),
+    ("dark", include_str!("../../../themes/dark.toml")),
+    ("light", include_str!("../../../themes/light.toml")),
+];
 
 // Messages to the main window (WM_APP + n).
 const MSG_REFRESH: u32 = 1;
@@ -36,9 +45,17 @@ const MSG_CARET: u32 = 2;
 const MSG_PICK: u32 = 3;
 const MSG_EXPAND: u32 = 4;
 pub const MSG_SHOW_BUBBLE: u32 = 5;
+const MSG_IMPORT: u32 = 6;
+const MSG_EXPORT: u32 = 7;
+const MSG_MOVE_PANEL: u32 = 8;
+const MSG_MOUSE_DOWN: u32 = 9;
 
 const TIMER_TICK: usize = 1;
+const TIMER_ANIM: usize = 2;
+const TIMER_PAINT: usize = 3;
 const HOTKEY_TOGGLE: i32 = 1;
+const HOTKEY_ADD: i32 = 2;
+const HOTKEY_WINDOW: i32 = 3;
 
 const M_ENABLED: u32 = 1;
 const M_BUBBLE: u32 = 2;
@@ -47,6 +64,8 @@ const M_THEMES: u32 = 4;
 const M_WORDS: u32 = 5;
 const M_AUTOSTART: u32 = 6;
 const M_QUIT: u32 = 7;
+const M_OPEN: u32 = 8;
+const M_ADD: u32 = 9;
 const M_THEME_BASE: u32 = 100;
 
 thread_local! {
@@ -88,11 +107,16 @@ pub struct App {
     main: Window,
     bar: Window,
     bubble: Window,
+    panel: PanelUi,
+    /// The theme in use: the chosen one, or Christmas in season.
+    theme_id: String,
     tray: Tray,
     caret: CaretWorker,
 
     word: WordBuffer,
     suggestions: Vec<String>,
+    /// The typed word, when Mismari doesn't know it and offers to add it.
+    add_offer: Option<String>,
     expanded: bool,
     dismissed: bool,
     anchor: Anchor,
@@ -109,6 +133,7 @@ pub struct App {
     bar_tracking: bool,
 
     fg_exe: String,
+    fg_ours: bool,
     fg_blocked: bool,
     fg_fullscreen: bool,
     password: bool,
@@ -138,6 +163,15 @@ fn load_theme(paths: &Paths, name: &str) -> Result<Theme, String> {
     Theme::from_toml(&text).map_err(|e| format!("{name}.toml: {e}"))
 }
 
+fn effective_theme(cfg: &Config, state: &State, paths: &Paths) -> String {
+    let (month, day) = sys::today();
+    if cfg.seasonal_themes && config::christmas_season(month, day) && paths.theme("christmas").exists() {
+        "christmas".into()
+    } else {
+        state.theme.clone()
+    }
+}
+
 fn load_config(paths: &Paths) -> Result<Config, String> {
     let text = std::fs::read_to_string(paths.config()).map_err(|e| e.to_string())?;
     Config::parse(&text).map_err(|e| format!("config.toml: {e}"))
@@ -152,11 +186,12 @@ pub fn start(paths: Paths) -> Result<(), String> {
     crate::log::init(paths.log(), cfg.debug_log);
     log("starting");
     let state = config::load_state(&paths.state());
-    let theme = load_theme(&paths, &state.theme).unwrap_or_else(|e| {
+    let theme_id = effective_theme(&cfg, &state, &paths);
+    let theme = load_theme(&paths, &theme_id).unwrap_or_else(|e| {
         log(&e);
         Theme::default()
     });
-    let fonts = Fonts::load(&theme.font, &sys::font_dirs())?;
+    let fonts = Fonts::for_theme(&theme, &sys::font_dirs())?;
     let mut engine = Engine::from_frequency_list(DICTIONARY);
     engine.set_user(UserWords::from_tsv(&std::fs::read_to_string(paths.words()).unwrap_or_default()));
 
@@ -164,12 +199,13 @@ pub fn start(paths: Paths) -> Result<(), String> {
     let main = window::create_main(MAIN_CLASS, Box::new(on_main_event)).map_err(err)?;
     let bar = window::create_overlay(BAR_CLASS, Box::new(on_bar_event)).map_err(err)?;
     let bubble = window::create_overlay(BUBBLE_CLASS, Box::new(on_bubble_event)).map_err(err)?;
+    let panel_win = window::create_app_window(PANEL_CLASS, "Mismari", Box::new(on_panel_event)).map_err(err)?;
     let caret = CaretWorker::spawn(main.raw(), MSG_CARET);
     let tray = Tray::new(&main);
 
     let app = App {
         mtime_config: mtime(&paths.config()),
-        mtime_theme: mtime(&paths.theme(&state.theme)),
+        mtime_theme: mtime(&paths.theme(&theme_id)),
         mtime_words: mtime(&paths.words()),
         paths,
         cfg,
@@ -180,10 +216,13 @@ pub fn start(paths: Paths) -> Result<(), String> {
         main,
         bar,
         bubble,
+        panel: PanelUi::new(panel_win),
+        theme_id,
         tray,
         caret,
         word: WordBuffer::default(),
         suggestions: Vec::new(),
+        add_offer: None,
         expanded: false,
         dismissed: false,
         anchor: Anchor::None,
@@ -198,6 +237,7 @@ pub fn start(paths: Paths) -> Result<(), String> {
         bar_pressed: None,
         bar_tracking: false,
         fg_exe: String::new(),
+        fg_ours: false,
         fg_blocked: false,
         fg_fullscreen: false,
         password: false,
@@ -216,7 +256,9 @@ pub fn start(paths: Paths) -> Result<(), String> {
     with_app(App::init);
 
     hooks::install_keyboard(on_key).map_err(|e| format!("keyboard hook: {e}"))?;
-    hooks::install_mouse(on_mouse).map_err(|e| format!("mouse hook: {e}"))?;
+    if let Some(h) = with_app(|a| a.main.raw()) {
+        hooks::install_mouse(h, MSG_MOUSE_DOWN);
+    }
     hooks::install_focus(on_focus);
     log("ready");
     Ok(())
@@ -239,26 +281,48 @@ fn on_key(ev: &KeyEvent) -> Action {
     })
 }
 
-fn on_mouse(x: i32, y: i32) {
-    if with_app(|a| a.on_mouse_down(x, y)).is_none() {
-        DESYNC.with(|d| d.set(true));
-    }
-}
-
 fn on_focus(change: FocusChange) {
     with_app(|a| a.on_focus(change));
 }
 
 fn on_main_event(ev: Event) -> bool {
-    if let Event::Tray(TrayMouse::Right) = ev {
-        show_menu();
-        return true;
+    match ev {
+        Event::Tray(TrayMouse::Right) => {
+            show_menu();
+            return true;
+        }
+        Event::User { id: MSG_IMPORT, .. } => {
+            panel_ui::import_words();
+            return true;
+        }
+        Event::User { id: MSG_EXPORT, .. } => {
+            panel_ui::export_words();
+            return true;
+        }
+        Event::User { id: MSG_MOVE_PANEL, .. } => {
+            panel_ui::move_panel();
+            return true;
+        }
+        _ => {}
     }
     with_app(|a| a.on_main(ev)).unwrap_or(false)
 }
 
 fn on_bar_event(ev: Event) -> bool {
     with_app(|a| a.on_bar(ev)).unwrap_or(false)
+}
+
+fn on_panel_event(ev: Event) -> bool {
+    match ev {
+        Event::Close => {
+            with_app(|a| {
+                a.panel.hide();
+                a.fg_ours = false;
+            });
+            true
+        }
+        _ => with_app(|a| a.on_panel(ev)).unwrap_or(false),
+    }
 }
 
 fn on_bubble_event(ev: Event) -> bool {
@@ -308,7 +372,7 @@ impl App {
     }
 
     fn active(&self) -> bool {
-        self.state.enabled && !self.fg_blocked && !(self.cfg.pause_in_fullscreen && self.fg_fullscreen) && !self.password
+        self.state.enabled && !self.fg_ours && !self.panel.in_front() && !self.fg_blocked && !(self.cfg.pause_in_fullscreen && self.fg_fullscreen) && !self.password
     }
 
     // ---------------------------------------------------- typing
@@ -371,7 +435,10 @@ impl App {
                 }
                 self.after_reset();
             }
-            Effect::Reset => self.after_reset(),
+            Effect::Reset => {
+                self.after_reset();
+                self.probe_context();
+            }
             Effect::Dismissed => {
                 self.dismissed = true;
                 self.hide_bar();
@@ -387,8 +454,20 @@ impl App {
         if self.state.bubble_visible && self.bubble.rect().contains(x, y) {
             return;
         }
+        if self.panel.contains(x, y) {
+            return;
+        }
         // A click elsewhere probably moved the caret.
         self.reset_word();
+        self.probe_context();
+    }
+
+    /// Asks the app for the text around the caret, to offer suggestions for
+    /// the word the caret is now in.
+    fn probe_context(&mut self) {
+        if self.cfg.suggest_inside_words && self.active() {
+            self.caret.request_with_text(self.word.session());
+        }
     }
 
     fn on_focus(&mut self, change: FocusChange) {
@@ -414,8 +493,10 @@ impl App {
     fn update_foreground(&mut self, hwnd: isize) -> bool {
         let (pid, exe) = sys::window_process(hwnd);
         if pid == sys::current_pid() {
+            self.fg_ours = self.panel.is_window(hwnd);
             return false;
         }
+        self.fg_ours = false;
         self.fg_blocked = self.cfg.is_blocked(&exe);
         self.fg_fullscreen = sys::fullscreen_busy();
         if exe != self.fg_exe {
@@ -438,6 +519,7 @@ impl App {
         self.expanded = false;
         self.pending_pick = None;
         self.suggestions.clear();
+        self.add_offer = None;
         self.hide_bar();
     }
 
@@ -454,8 +536,10 @@ impl App {
             self.hide_bar();
             return;
         }
-        let s = self.engine.suggest(self.word.text(), self.cfg.max_suggestions);
-        if s.is_empty() {
+        let word = self.word.word();
+        let s = self.engine.suggest(&word, self.cfg.max_suggestions);
+        self.add_offer = self.should_offer_add(&word, &s).then(|| word.clone());
+        if s.is_empty() && self.add_offer.is_none() {
             self.suggestions.clear();
             self.hide_bar();
             return;
@@ -471,6 +555,14 @@ impl App {
                 self.show_bar();
             }
         }
+    }
+
+    fn should_offer_add(&self, word: &str, suggestions: &[String]) -> bool {
+        if !self.cfg.offer_add || word.chars().count() < 3 || word.starts_with('\'') || self.engine.knows(word) {
+            return false;
+        }
+        let capital = word.chars().next().is_some_and(|c| c.is_ascii_uppercase());
+        capital || !suggestions.iter().take(3).any(|s| Engine::is_close(s, word))
     }
 
     fn request_caret(&mut self) {
@@ -493,6 +585,14 @@ impl App {
             self.reset_word();
             return;
         }
+        if let Some((before, after)) = &info.around {
+            if self.word.chars() == 0 && self.word.set_context(before, after) {
+                self.dismissed = false;
+                self.anchor = Anchor::At { caret: info.rect, weak: info.rect.is_none() || info.source == "element" };
+                self.queue_refresh();
+                return;
+            }
+        }
         let key = format!("{} in {}", info.source, self.fg_exe);
         if key != self.last_logged_source {
             log(&format!("caret: {key}"));
@@ -511,14 +611,32 @@ impl App {
 
     fn pick(&mut self, index: usize) {
         let Some(word) = self.suggestions.get(index).cloned() else { return };
-        let typed = self.word.chars();
-        let text = if self.cfg.append_space { format!("{word} ") } else { word.clone() };
-        if !inject::replace_word(typed, &text) {
+        let (before, after) = (self.word.before_chars(), self.word.after_chars());
+        let space = self.cfg.append_space && after == 0;
+        let text = if space { format!("{word} ") } else { word.clone() };
+        if !inject::replace_word(before, after, &text) {
             log("could not insert suggestion (the app may be running as administrator)");
         }
         self.engine.record_pick(&word);
         self.user_dirty = true;
-        self.reset_word();
+        self.word.finish(&text);
+        self.after_reset();
+    }
+
+    /// Adds the typed word (or `word`) to your words.
+    fn add_current_word(&mut self, word: Option<String>) -> bool {
+        let w = word.unwrap_or_else(|| self.word.word());
+        if w.chars().count() < 2 || !self.engine.add_word(&w) {
+            return false;
+        }
+        self.user_dirty = true;
+        self.save_words();
+        self.panel.word_added(&w);
+        log("word added");
+        if self.bar_shown {
+            self.refresh();
+        }
+        true
     }
 
     fn toggle_expand(&mut self) {
@@ -558,14 +676,15 @@ impl App {
             }
         };
         let wa = sys::work_area(cx, top);
-        let scale = sys::scale_at(cx, top);
+        let scale = sys::scale_at(cx, top) * self.cfg.text_scale();
         let gap = (self.theme.bar.gap_to_caret * scale).round() as i32;
+        let add = self.add_offer.clone();
 
-        let mut l = bar::layout(&self.theme, &self.fonts, scale, &self.suggestions, self.expanded, true);
+        let mut l = bar::layout(&self.theme, &self.fonts, scale, &self.suggestions, self.expanded, true, add.as_deref());
         let mut body_top = if caret.is_none() { wa.bottom - l.body.h as i32 - (16.0 * scale) as i32 } else { top - gap - l.body.h as i32 };
         if caret.is_some() && body_top < wa.top {
             // No room above the line: show it below, growing downwards.
-            l = bar::layout(&self.theme, &self.fonts, scale, &self.suggestions, self.expanded, false);
+            l = bar::layout(&self.theme, &self.fonts, scale, &self.suggestions, self.expanded, false, add.as_deref());
             body_top = (bottom + gap).min(wa.bottom - l.body.h as i32);
         }
         let margin = l.body.x as i32;
@@ -623,6 +742,10 @@ impl App {
                     match h {
                         Some(Hit::Word(i)) => self.pick(i),
                         Some(Hit::Expand) => self.toggle_expand(),
+                        Some(Hit::Add) => {
+                            let w = self.add_offer.clone();
+                            self.add_current_word(w);
+                        }
                         None => {}
                     }
                 }
@@ -780,12 +903,27 @@ impl App {
                 self.on_caret(*info);
             }
             Event::User { id: MSG_PICK, wparam, .. } => self.pick(wparam),
+            Event::User { id: MSG_MOUSE_DOWN, lparam, .. } => {
+                let (x, y) = hooks::unpack_point(lparam);
+                self.on_mouse_down(x, y);
+            }
             Event::User { id: MSG_EXPAND, .. } => self.toggle_expand(),
-            Event::User { id: MSG_SHOW_BUBBLE, .. } => self.set_bubble_visible(true),
+            Event::User { id: MSG_SHOW_BUBBLE, .. } => {
+                self.set_bubble_visible(true);
+                self.open_panel(None);
+            }
             Event::Tray(TrayMouse::Left) => self.set_bubble_visible(!self.state.bubble_visible),
             Event::TaskbarCreated => self.tray.readd(),
             Event::Timer(TIMER_TICK) => self.tick(),
             Event::Hotkey(HOTKEY_TOGGLE) => self.set_enabled(!self.state.enabled),
+            Event::Hotkey(HOTKEY_ADD) => {
+                if self.word.chars() == 0 || !self.add_current_word(None) {
+                    self.open_panel(Some(ui::panel::Tab::Words));
+                }
+            }
+            Event::Hotkey(HOTKEY_WINDOW) => self.open_panel(None),
+            Event::Timer(TIMER_ANIM) => self.panel_tick(),
+            Event::Timer(TIMER_PAINT) => self.paint_timer(),
             Event::EndSession => {
                 self.save_words();
                 config::save_state(&self.paths.state(), &self.state);
@@ -818,7 +956,12 @@ impl App {
             self.mtime_config = m;
             self.reload_config();
         }
-        let m = mtime(&self.paths.theme(&self.state.theme));
+        let id = effective_theme(&self.cfg, &self.state, &self.paths);
+        if id != self.theme_id {
+            self.theme_id = id;
+            self.mtime_theme = None;
+        }
+        let m = mtime(&self.paths.theme(&self.theme_id));
         if m != self.mtime_theme {
             self.mtime_theme = m;
             self.reload_theme();
@@ -828,6 +971,7 @@ impl App {
             self.mtime_words = m;
             log("word list changed on disk: reloading");
             self.engine.set_user(UserWords::from_tsv(&std::fs::read_to_string(self.paths.words()).unwrap_or_default()));
+            self.panel_changed();
         }
     }
 
@@ -846,6 +990,13 @@ impl App {
                 self.fg_blocked = self.cfg.is_blocked(&self.fg_exe);
                 self.register_hotkey();
                 self.reset_word();
+                let id = effective_theme(&self.cfg, &self.state, &self.paths);
+                if id != self.theme_id {
+                    self.theme_id = id;
+                    self.mtime_theme = mtime(&self.paths.theme(&self.theme_id));
+                    self.reload_theme();
+                }
+                self.panel_changed();
                 log("settings reloaded");
             }
             Err(e) => log(&e),
@@ -853,14 +1004,14 @@ impl App {
     }
 
     fn reload_theme(&mut self) {
-        let theme = match load_theme(&self.paths, &self.state.theme) {
+        let theme = match load_theme(&self.paths, &self.theme_id) {
             Ok(t) => t,
             Err(e) => {
                 log(&e);
                 return;
             }
         };
-        match Fonts::load(&theme.font, &sys::font_dirs()) {
+        match Fonts::for_theme(&theme, &sys::font_dirs()) {
             Ok(f) => self.fonts = f,
             Err(e) => log(&e),
         }
@@ -870,19 +1021,30 @@ impl App {
         if self.bar_shown {
             self.show_bar();
         }
-        log(&format!("theme: {}", self.state.theme));
+        self.panel_changed();
+        log(&format!("theme: {}", self.theme_id));
     }
 
     fn register_hotkey(&mut self) {
-        self.main.unregister_hotkey(HOTKEY_TOGGLE);
-        let parsed = config::parse_hotkey(&self.cfg.toggle_hotkey).and_then(|h| vk::vk_from_name(&h.key).map(|code| (h, code)));
-        match parsed {
-            Some((h, code)) => {
-                if !self.main.register_hotkey(HOTKEY_TOGGLE, h.ctrl, h.alt, h.shift, h.win, code) {
-                    log(&format!("shortcut {} is taken by another app", self.cfg.toggle_hotkey));
-                }
+        let keys = [
+            (HOTKEY_TOGGLE, self.cfg.toggle_hotkey.clone()),
+            (HOTKEY_ADD, self.cfg.add_word_hotkey.clone()),
+            (HOTKEY_WINDOW, self.cfg.window_hotkey.clone()),
+        ];
+        for (id, text) in keys {
+            self.main.unregister_hotkey(id);
+            if text.trim().is_empty() {
+                continue;
             }
-            None => log(&format!("can't read shortcut '{}'", self.cfg.toggle_hotkey)),
+            let parsed = config::parse_hotkey(&text).and_then(|h| vk::vk_from_name(&h.key).map(|code| (h, code)));
+            match parsed {
+                Some((h, code)) => {
+                    if !self.main.register_hotkey(id, h.ctrl, h.alt, h.shift, h.win, code) {
+                        log(&format!("shortcut {text} is taken by another app"));
+                    }
+                }
+                None => log(&format!("can't read shortcut '{text}'")),
+            }
         }
     }
 
@@ -894,16 +1056,19 @@ impl App {
             .theme_names()
             .iter()
             .enumerate()
-            .map(|(i, n)| Item::check(M_THEME_BASE + i as u32, &title_case(n), *n == self.state.theme))
+            .map(|(i, n)| Item::check(M_THEME_BASE + i as u32, &self.theme_title(n), *n == self.theme_id))
             .collect();
         vec![
             Item::check(M_ENABLED, &format!("Suggestions on\t{}", self.cfg.toggle_hotkey), self.state.enabled),
             Item::check(M_BUBBLE, "Show floating icon", self.state.bubble_visible),
             Item::Separator,
+            Item::action(M_OPEN, &format!("Open Mismari…\t{}", self.cfg.window_hotkey)),
+            Item::action(M_ADD, &format!("Add a word…\t{}", self.cfg.add_word_hotkey)),
             Item::Submenu { text: "Theme".into(), items: themes },
-            Item::action(M_SETTINGS, "Settings…"),
+            Item::Separator,
+            Item::action(M_SETTINGS, "Edit settings file"),
             Item::action(M_THEMES, "Open themes folder"),
-            Item::action(M_WORDS, "My words…"),
+            Item::action(M_WORDS, "Open word file"),
             Item::check(M_AUTOSTART, "Start with Windows", sys::autostart_enabled(APP_NAME)),
             Item::Separator,
             Item::action(M_QUIT, "Quit Mismari"),
@@ -920,6 +1085,8 @@ impl App {
                 self.save_words();
                 sys::open_path(&self.paths.words());
             }
+            M_OPEN => self.open_panel(None),
+            M_ADD => self.open_panel(Some(ui::panel::Tab::Words)),
             M_AUTOSTART => {
                 let on = !sys::autostart_enabled(APP_NAME);
                 if !sys::set_autostart(APP_NAME, on) {
@@ -928,14 +1095,48 @@ impl App {
             }
             M_QUIT => window::quit(),
             id if id >= M_THEME_BASE => {
-                if let Some(name) = self.paths.theme_names().get((id - M_THEME_BASE) as usize) {
-                    self.state.theme = name.clone();
-                    config::save_state(&self.paths.state(), &self.state);
-                    self.mtime_theme = mtime(&self.paths.theme(name));
-                    self.reload_theme();
+                if let Some(name) = self.paths.theme_names().get((id - M_THEME_BASE) as usize).cloned() {
+                    self.choose_theme(&name);
                 }
             }
             _ => {}
+        }
+    }
+}
+
+impl App {
+    /// The user picked a theme. Picking another theme during the Christmas
+    /// season turns the seasonal switch off, so the choice sticks.
+    fn choose_theme(&mut self, name: &str) {
+        self.state.theme = name.to_string();
+        config::save_state(&self.paths.state(), &self.state);
+        let (month, day) = sys::today();
+        if name != "christmas" && self.cfg.seasonal_themes && config::christmas_season(month, day) {
+            self.set_config("seasonal_themes", "false");
+            self.panel.notice("Seasonal themes turned off");
+        }
+        self.theme_id = effective_theme(&self.cfg, &self.state, &self.paths);
+        self.mtime_theme = mtime(&self.paths.theme(&self.theme_id));
+        self.reload_theme();
+    }
+
+    fn theme_title(&self, id: &str) -> String {
+        load_theme(&self.paths, id).map(|t| t.name).unwrap_or_else(|_| title_case(id))
+    }
+
+    /// Changes one setting in config.toml (keeping the user's comments) and
+    /// applies it straight away.
+    fn set_config(&mut self, key: &str, value: &str) {
+        let path = self.paths.config();
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|_| config::DEFAULT_CONFIG.to_string());
+        let new = config::set_value(&text, key, value);
+        if std::fs::write(&path, &new).is_err() {
+            log("couldn't save settings");
+            return;
+        }
+        self.mtime_config = mtime(&path);
+        if let Ok(c) = Config::parse(&new) {
+            self.cfg = c;
         }
     }
 }

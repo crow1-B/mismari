@@ -19,6 +19,28 @@ append_space = true
 # Shortcut that turns suggestions on/off from anywhere.
 toggle_hotkey = "Ctrl+Alt+S"
 
+# Shortcut that adds the word at the cursor to your words.
+add_word_hotkey = "Ctrl+Alt+A"
+
+# Shortcut that opens the Mismari window.
+window_hotkey = "Ctrl+Alt+M"
+
+# Show suggestions when you click into a word or backspace into one
+# (works in apps that share their text with Windows accessibility).
+suggest_inside_words = true
+
+# Offer "+ Add" for words Mismari doesn't know yet.
+offer_add = true
+
+# Use the Christmas theme from Dec 1 to Jan 6, then go back to yours.
+seasonal_themes = true
+
+# Size of the suggestion bar: "S", "M" or "L".
+text_size = "M"
+
+# Snow, lights and stars in the Mismari window.
+window_animations = true
+
 # When the typing position can't be found: "dock" shows the bar at the
 # bottom of the screen, "hide" shows nothing.
 caret_fallback = "dock"
@@ -48,6 +70,13 @@ pub struct Config {
     pub max_suggestions: usize,
     pub append_space: bool,
     pub toggle_hotkey: String,
+    pub add_word_hotkey: String,
+    pub window_hotkey: String,
+    pub suggest_inside_words: bool,
+    pub offer_add: bool,
+    pub seasonal_themes: bool,
+    pub text_size: String,
+    pub window_animations: bool,
     pub caret_fallback: String,
     pub pause_in_fullscreen: bool,
     pub learn_from_typing: bool,
@@ -62,6 +91,13 @@ impl Default for Config {
             max_suggestions: 9,
             append_space: true,
             toggle_hotkey: "Ctrl+Alt+S".into(),
+            add_word_hotkey: "Ctrl+Alt+A".into(),
+            window_hotkey: "Ctrl+Alt+M".into(),
+            suggest_inside_words: true,
+            offer_add: true,
+            seasonal_themes: true,
+            text_size: "M".into(),
+            window_animations: true,
             caret_fallback: "dock".into(),
             pause_in_fullscreen: true,
             learn_from_typing: false,
@@ -100,6 +136,64 @@ impl Config {
     pub fn dock_fallback(&self) -> bool {
         !self.caret_fallback.eq_ignore_ascii_case("hide")
     }
+
+    /// 0 = S, 1 = M, 2 = L.
+    pub fn text_size_index(&self) -> usize {
+        match self.text_size.trim().to_ascii_uppercase().as_str() {
+            "S" => 0,
+            "L" => 2,
+            _ => 1,
+        }
+    }
+
+    pub fn text_scale(&self) -> f32 {
+        [0.85, 1.0, 1.2][self.text_size_index()]
+    }
+}
+
+/// Sets `key = value` in a config file's text, keeping every comment and
+/// the rest of the file as it was. `value` is written as given (a TOML literal).
+pub fn set_value(text: &str, key: &str, value: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 32);
+    let mut done = false;
+    for line in text.lines() {
+        let t = line.trim_start();
+        let is_key = !done
+            && t.strip_prefix(key).is_some_and(|rest| rest.trim_start().starts_with('='))
+            && !t.starts_with('#');
+        if is_key {
+            out.push_str(&format!("{key} = {value}"));
+            done = true;
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    if !done {
+        if !out.ends_with("\n\n") && !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&format!("{key} = {value}\n"));
+    }
+    out
+}
+
+/// True between Dec 1 and Jan 6.
+pub fn christmas_season(month: u32, day: u32) -> bool {
+    month == 12 || (month == 1 && day <= 6)
+}
+
+/// Theme files from an older Mismari that the user never edited; these are
+/// replaced with the current version on start.
+const OLD_SHIPPED: &[u64] = &[0x65ff_0a11_35c7_f7d1, 0xef57_d173_e924_3a12, 0xf7e7_37a4_8c5e_e456, 0x5896_2fd1_a99b_a7cb, 0x07c5_3961_c34c_10ca];
+
+fn fnv(text: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in text.bytes().filter(|b| *b != b'\r') {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    h
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -174,12 +268,19 @@ impl Paths {
         std::fs::create_dir_all(self.themes())?;
         write_if_missing(&self.config(), DEFAULT_CONFIG)?;
         for (name, text) in themes {
-            write_if_missing(&self.theme(name), text)?;
+            let path = self.theme(name);
+            let stale = std::fs::read_to_string(&path).is_ok_and(|old| OLD_SHIPPED.contains(&fnv(&old)));
+            if stale {
+                std::fs::write(&path, text)?;
+            } else {
+                write_if_missing(&path, text)?;
+            }
         }
         Ok(())
     }
 
-    /// Theme names (file stems) in the themes folder, sorted.
+    /// Theme names (file stems) in the themes folder: the built-in ones
+    /// first, then the rest alphabetically.
     pub fn theme_names(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.themes())
             .map(|rd| {
@@ -190,7 +291,8 @@ impl Paths {
                     .collect()
             })
             .unwrap_or_default();
-        names.sort();
+        let rank = |n: &str| ["christmas", "arcade", "fimbulwinter", "dark", "light"].iter().position(|b| *b == n).unwrap_or(99);
+        names.sort_by(|a, b| rank(a).cmp(&rank(b)).then(a.cmp(b)));
         names
     }
 }
@@ -235,6 +337,28 @@ mod tests {
         assert!(h.ctrl && h.alt && !h.shift && h.key == "S");
         assert!(parse_hotkey("S").is_none());
         assert!(parse_hotkey("Ctrl+A+B").is_none());
+    }
+
+    #[test]
+    fn edits_keep_comments() {
+        let text = "# hello\nappend_space = true\n# append_space = x\nlearn_from_typing = false\n";
+        let out = set_value(text, "append_space", "false");
+        assert_eq!(out, "# hello\nappend_space = false\n# append_space = x\nlearn_from_typing = false\n");
+        let out = set_value(&out, "text_size", "\"L\"");
+        assert!(out.ends_with("\ntext_size = \"L\"\n"));
+        assert_eq!(Config::parse(&out).unwrap().text_size_index(), 2);
+        let out = set_value("text_sizes = 1\n", "text_size", "\"S\"");
+        assert!(out.contains("text_sizes = 1") && out.contains("text_size = \"S\""));
+    }
+
+    #[test]
+    fn season() {
+        assert!(christmas_season(12, 1) && christmas_season(1, 6) && !christmas_season(1, 7) && !christmas_season(11, 30));
+    }
+
+    #[test]
+    fn old_themes_are_recognised() {
+        assert_eq!(fnv("a\r\nb"), fnv("a\nb"));
     }
 
     #[test]

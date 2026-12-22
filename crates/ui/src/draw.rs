@@ -189,7 +189,7 @@ pub fn draw_text_centered(pm: &mut Pixmap, font: &FontArc, px: f32, text: &str, 
     draw_text(pm, font, px, text, r.cx() - w / 2.0, baseline, c);
 }
 
-fn blend(pm: &mut Pixmap, x: i32, y: i32, c: Rgba, coverage: f32) {
+pub(crate) fn blend(pm: &mut Pixmap, x: i32, y: i32, c: Rgba, coverage: f32) {
     if x < 0 || y < 0 || x >= pm.width() as i32 || y >= pm.height() as i32 {
         return;
     }

@@ -219,3 +219,75 @@ pub fn font_dirs() -> Vec<PathBuf> {
     }
     v
 }
+
+/// Today's local date as (month 1–12, day 1–31).
+pub fn today() -> (u32, u32) {
+    let t = unsafe { windows::Win32::System::SystemInformation::GetLocalTime() };
+    (t.wMonth as u32, t.wDay as u32)
+}
+
+/// Text on the clipboard, if any.
+pub fn clipboard_text() -> Option<String> {
+    use windows::Win32::Foundation::HGLOBAL;
+    use windows::Win32::System::DataExchange::{CloseClipboard, GetClipboardData, IsClipboardFormatAvailable, OpenClipboard};
+    use windows::Win32::System::Memory::{GlobalLock, GlobalUnlock};
+    const CF_UNICODETEXT: u32 = 13;
+    unsafe {
+        IsClipboardFormatAvailable(CF_UNICODETEXT).ok()?;
+        OpenClipboard(None).ok()?;
+        let text = (|| {
+            let h = GetClipboardData(CF_UNICODETEXT).ok()?;
+            let g = HGLOBAL(h.0);
+            let p = GlobalLock(g) as *const u16;
+            if p.is_null() {
+                return None;
+            }
+            let mut n = 0;
+            while *p.add(n) != 0 && n < 1 << 20 {
+                n += 1;
+            }
+            let s = String::from_utf16_lossy(std::slice::from_raw_parts(p, n));
+            let _ = GlobalUnlock(g);
+            Some(s)
+        })();
+        let _ = CloseClipboard();
+        text
+    }
+}
+
+fn file_dialog(owner: isize, save: bool, default_name: &str) -> Option<PathBuf> {
+    use windows::core::PWSTR;
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, GetSaveFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    let mut buf = [0u16; 1024];
+    for (i, u) in default_name.encode_utf16().take(1000).enumerate() {
+        buf[i] = u;
+    }
+    let filter: Vec<u16> = "Text files (*.txt;*.tsv)\0*.txt;*.tsv\0All files\0*.*\0\0".encode_utf16().collect();
+    let ext = wide("txt");
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: HWND(owner as *mut std::ffi::c_void),
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        lpstrFile: PWSTR(buf.as_mut_ptr()),
+        nMaxFile: buf.len() as u32,
+        lpstrDefExt: PCWSTR(ext.as_ptr()),
+        Flags: OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | if save { OFN_OVERWRITEPROMPT } else { OFN_FILEMUSTEXIST },
+        ..Default::default()
+    };
+    let ok = unsafe { if save { GetSaveFileNameW(&mut ofn).as_bool() } else { GetOpenFileNameW(&mut ofn).as_bool() } };
+    if !ok {
+        return None;
+    }
+    let n = buf.iter().position(|c| *c == 0).unwrap_or(buf.len());
+    Some(PathBuf::from(String::from_utf16_lossy(&buf[..n])))
+}
+
+pub fn open_file_dialog(owner: isize) -> Option<PathBuf> {
+    file_dialog(owner, false, "")
+}
+
+pub fn save_file_dialog(owner: isize, default_name: &str) -> Option<PathBuf> {
+    file_dialog(owner, true, default_name)
+}

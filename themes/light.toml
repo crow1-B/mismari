@@ -2,7 +2,7 @@
 # Sizes are in pixels at 100% display scaling. Any key you delete falls back
 # to the built-in default. Changes apply as soon as you save.
 
-name = "Light"
+name = "Paper"
 
 [font]
 # File names from C:\Windows\Fonts (or a full path to any .ttf/.otf).
@@ -20,6 +20,7 @@ shadow = true
 shadow_color = "#00000038"
 shadow_size = 10.0
 gap_to_caret = 6.0
+row_divider = "#0000001A"
 
 [chip]
 height = 34.0
@@ -36,6 +37,11 @@ divider = "#00000021"
 show_hints = true
 hint_text = "#00000066"
 hint_size = 9.5
+best_hint_text = "#0B57D0A0"
+arrow = "#5F6368"
+add_outline = "#0B57D0"
+add_text = "#1F1F1F"
+note_text = "#00000080"
 
 [bubble]
 size = 44.0
@@ -45,3 +51,24 @@ icon = "#FFFFFF"
 border = "#FFFFFF40"
 border_width = 1.5
 shadow = true
+
+[window]
+outer = "#DDE3EC"
+outline = "#1A1C2C"
+title = "#2F6FE4"
+stripe = "solid"
+stripe_color = "#FFFFFF"
+nav = "#E9EDF4"
+nav_on = "#FFFFFF"
+nav_text = "#1A1C2C"
+nav_text_on = "#1A1C2C"
+body = "#FFFFFF"
+card = "#F7F8FB"
+ink = "#1A1C2C"
+muted = "#5A6072"
+head = "#2F6FE4"
+line = "#E3E7EF"
+accent = "#2F6FE4"
+accent_text = "#FFFFFF"
+accent_shadow = "#1D4AA3"
+danger = "#D9363E"

@@ -5,13 +5,15 @@
 //! that takes too long.
 
 use std::cell::RefCell;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::ffi::c_void;
+use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Accessibility::{SetWinEventHook, HWINEVENTHOOK};
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetLastInputInfo, LASTINPUTINFO};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, SetWindowsHookExW, UnhookWindowsHookEx, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, HHOOK, KBDLLHOOKSTRUCT,
+    CallNextHookEx, DispatchMessageW, GetMessageW, PostMessageW, PostThreadMessageW, SetWindowsHookExW, TranslateMessage,
+    UnhookWindowsHookEx, MSG, WM_APP, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, HHOOK, KBDLLHOOKSTRUCT,
     LLKHF_ALTDOWN, LLKHF_EXTENDED, LLKHF_INJECTED, LLKHF_UP, MSLLHOOKSTRUCT, WH_KEYBOARD_LL, WH_MOUSE_LL, WINEVENT_OUTOFCONTEXT,
     WINEVENT_SKIPOWNPROCESS, WM_LBUTTONDOWN, WM_MBUTTONDOWN, WM_RBUTTONDOWN, WM_XBUTTONDOWN,
 };
@@ -45,15 +47,19 @@ pub enum FocusChange {
 }
 
 type KeyCb = Box<dyn FnMut(&KeyEvent) -> Action>;
-type MouseCb = Box<dyn FnMut(i32, i32)>;
 type FocusCb = Box<dyn FnMut(FocusChange)>;
+
+/// Where the mouse hook thread posts button presses, and as which message.
+static MOUSE_HWND: AtomicIsize = AtomicIsize::new(0);
+static MOUSE_MSG: AtomicU32 = AtomicU32::new(0);
+static MOUSE_THREAD: AtomicU32 = AtomicU32::new(0);
+const MSG_REHOOK: u32 = WM_APP + 1;
 
 /// Timestamp (GetTickCount) of the last event either hook saw.
 static LAST_EVENT: AtomicU32 = AtomicU32::new(0);
 
 thread_local! {
     static KEY_CB: RefCell<Option<KeyCb>> = RefCell::new(None);
-    static MOUSE_CB: RefCell<Option<MouseCb>> = RefCell::new(None);
     static FOCUS_CB: RefCell<Option<FocusCb>> = RefCell::new(None);
     static HOOKS: RefCell<Vec<HHOOK>> = const { RefCell::new(Vec::new()) };
 }
@@ -67,12 +73,33 @@ pub fn install_keyboard(cb: impl FnMut(&KeyEvent) -> Action + 'static) -> window
     Ok(())
 }
 
-/// Calls `cb(x, y)` on every mouse button press, system-wide.
-pub fn install_mouse(cb: impl FnMut(i32, i32) + 'static) -> windows::core::Result<()> {
-    MOUSE_CB.with(|c| *c.borrow_mut() = Some(Box::new(cb)));
-    let h = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0)? };
-    HOOKS.with(|v| v.borrow_mut().push(h));
-    Ok(())
+/// Posts `WM_APP + msg` to `notify_hwnd` on every mouse button press,
+/// system-wide, with the screen position packed into lParam (see
+/// [`unpack_point`]). The hook runs on its own thread, so a busy UI thread
+/// never makes the mouse pointer stutter.
+pub fn install_mouse(notify_hwnd: isize, msg: u32) {
+    MOUSE_HWND.store(notify_hwnd, Ordering::Relaxed);
+    MOUSE_MSG.store(WM_APP + msg, Ordering::Relaxed);
+    let _ = std::thread::Builder::new().name("mouse-hook".into()).spawn(|| unsafe {
+        MOUSE_THREAD.store(windows::Win32::System::Threading::GetCurrentThreadId(), Ordering::Relaxed);
+        let mut hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0).ok();
+        let mut m = MSG::default();
+        while GetMessageW(&mut m, None, 0, 0).as_bool() {
+            if m.message == MSG_REHOOK {
+                if let Some(h) = hook.take() {
+                    let _ = UnhookWindowsHookEx(h);
+                }
+                hook = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0).ok();
+                continue;
+            }
+            let _ = TranslateMessage(&m);
+            DispatchMessageW(&m);
+        }
+    });
+}
+
+pub fn unpack_point(lparam: isize) -> (i32, i32) {
+    ((lparam & 0xFFFF_FFFF) as u32 as i32, ((lparam >> 32) & 0xFFFF_FFFF) as u32 as i32)
 }
 
 /// Foreground-window and keyboard-focus changes in other processes.
@@ -102,8 +129,13 @@ pub fn reinstall() -> windows::core::Result<()> {
     uninstall_all();
     LAST_EVENT.store(0, Ordering::Relaxed);
     let k = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0)? };
-    let m = unsafe { SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0)? };
-    HOOKS.with(|v| v.borrow_mut().extend([k, m]));
+    HOOKS.with(|v| v.borrow_mut().push(k));
+    let t = MOUSE_THREAD.load(Ordering::Relaxed);
+    if t != 0 {
+        unsafe {
+            let _ = PostThreadMessageW(t, MSG_REHOOK, WPARAM(0), LPARAM(0));
+        }
+    }
     Ok(())
 }
 
@@ -147,13 +179,18 @@ unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) 
         LAST_EVENT.store(m.time, Ordering::Relaxed);
         let msg = wparam.0 as u32;
         if matches!(msg, WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN) {
-            MOUSE_CB.with(|c| {
-                if let Ok(mut cb) = c.try_borrow_mut() {
-                    if let Some(f) = cb.as_mut() {
-                        f(m.pt.x, m.pt.y);
-                    }
+            let hwnd = MOUSE_HWND.load(Ordering::Relaxed);
+            if hwnd != 0 {
+                let packed = (m.pt.x as u32 as u64) | ((m.pt.y as u32 as u64) << 32);
+                unsafe {
+                    let _ = PostMessageW(
+                        Some(HWND(hwnd as *mut c_void)),
+                        MOUSE_MSG.load(Ordering::Relaxed),
+                        WPARAM(0),
+                        LPARAM(packed as isize),
+                    );
                 }
-            });
+            }
         }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }

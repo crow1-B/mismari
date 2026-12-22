@@ -2,7 +2,7 @@
 # Sizes are in pixels at 100% display scaling. Any key you delete falls back
 # to the built-in default. Changes apply as soon as you save.
 
-name = "Dark"
+name = "Midnight"
 
 [font]
 # File names from C:\Windows\Fonts (or a full path to any .ttf/.otf).
@@ -36,6 +36,10 @@ divider = "#FFFFFF24"
 show_hints = true
 hint_text = "#FFFFFF5C"
 hint_size = 9.5
+arrow = "#E3E3E3"
+add_outline = "#8AB4F8"
+add_text = "#E3E3E3"
+note_text = "#FFFFFF80"
 
 [bubble]
 size = 44.0
@@ -45,3 +49,22 @@ icon = "#FFFFFF"
 border = "#FFFFFF40"
 border_width = 1.5
 shadow = true
+
+[window]
+outer = "#15161B"
+title = "#2B2E3A"
+stripe = "solid"
+stripe_color = "#4C7DFF"
+nav = "#1E2028"
+nav_on = "#30333D"
+nav_text = "#C9CCD6"
+nav_text_on = "#E8E8EE"
+body = "#2A2D36"
+card = "#30333D"
+ink = "#E8E8EE"
+muted = "#A3A7B5"
+head = "#8FB0FF"
+line = "#3C404C"
+accent = "#4C7DFF"
+accent_text = "#FFFFFF"
+accent_shadow = "#2C53B8"

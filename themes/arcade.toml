@@ -1,0 +1,91 @@
+# Mismari theme. Colours are "#RRGGBB" or "#RRGGBBAA" (AA = opacity).
+# Sizes are in pixels at 100% display scaling. Any key you delete falls back
+# to the built-in default. Changes apply as soon as you save.
+
+name = "Night Arcade"
+
+[font]
+regular = "builtin:pixelify"
+bold = "builtin:pixelify-bold"
+size = 14.0
+
+[bar]
+style = "pixel"
+background = "#2D1B4E"
+padding = 6.0
+gap_to_caret = 6.0
+detail = 0.7
+outline = "#0D0718"
+outline_width = 3.0
+texture = "scanlines"
+texture_color = "#FFFFFF09"
+stripe = "solid"
+stripe_color = "#3EE0D0"
+stripe_color2 = "#3EE0D0"
+stripe_height = 3.0
+end_caps = "#FF5C8A"
+end_cap_shade = "#A3264F"
+row_divider = "#5A3D8A"
+
+[chip]
+height = 26.0
+min_width = 64.0
+max_width = 180.0
+gap = 6.0
+text_padding = 10.0
+text = "#1A1C2C"
+best_text = "#1A1C2C"
+best_bold = true
+hover_background = "#0000001F"
+divider = "#00000000"
+show_hints = true
+hint_text = "#6A3FA0"
+best_hint_text = "#0E4A45"
+hint_size = 6.0
+hint_font = "pixel"
+background = "#FFF4E0"
+best_background = "#3EE0D0"
+drop = 2.0
+drop_color = "#0D0718"
+best_drop_color = "#17867C"
+expand_background = "#FF5C8A"
+expand_drop_color = "#A3264F"
+arrow = "#1A1C2C"
+add_outline = "#FF5C8A"
+add_text = "#FFF4E0"
+note_text = "#D6CBEF"
+
+[bubble]
+style = "pixel"
+size = 46.0
+frame = "#3EE0D0"
+tile = "#2D1B4E"
+tile_off = "#3A3448"
+tile_shade = "#1F1238"
+status_on = "#FF5C8A"
+status_off = "#8A8FA3"
+status_outline = "#0D0718"
+
+[window]
+outer = "#120A24"
+outline = "#0D0718"
+title = "#2D1B4E"
+title_text = "#FFF4E0"
+stripe = "candy"
+stripe_color = "#3EE0D0"
+stripe_color2 = "#FF5C8A"
+nav = "#24163F"
+nav_on = "#FFF4E0"
+nav_text = "#E6DDF7"
+nav_text_on = "#1A1C2C"
+body = "#FFF4E0"
+card = "#FFFAF0"
+ink = "#1A1C2C"
+muted = "#5A4A6E"
+head = "#6A3FA0"
+line = "#EADFCC"
+accent = "#FF5C8A"
+accent_text = "#1A1C2C"
+accent_shadow = "#A3264F"
+danger = "#D9363E"
+effects = "stars"

@@ -1,7 +1,7 @@
 //! Typing into the focused app with SendInput.
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
+    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, VIRTUAL_KEY,
 };
 
 use crate::vk as keys;
@@ -24,10 +24,15 @@ fn send(inputs: &[INPUT]) -> bool {
     sent as usize == inputs.len()
 }
 
-/// Deletes `backspaces` characters before the caret, then types `text`.
-/// Sent as one batch so it can't interleave with the user's own typing.
-pub fn replace_word(backspaces: usize, text: &str) -> bool {
-    let mut inputs = Vec::with_capacity(backspaces * 2 + text.len() * 2);
+/// Deletes `deletes` characters after the caret and `backspaces` before it,
+/// then types `text`. Sent as one batch so it can't interleave with the
+/// user's own typing.
+pub fn replace_word(backspaces: usize, deletes: usize, text: &str) -> bool {
+    let mut inputs = Vec::with_capacity((backspaces + deletes) * 2 + text.len() * 2);
+    for _ in 0..deletes {
+        inputs.push(key(keys::DELETE, 0, KEYEVENTF_EXTENDEDKEY));
+        inputs.push(key(keys::DELETE, 0, KEYEVENTF_EXTENDEDKEY | KEYEVENTF_KEYUP));
+    }
     for _ in 0..backspaces {
         inputs.push(key(keys::BACK, 0, KEYBD_EVENT_FLAGS(0)));
         inputs.push(key(keys::BACK, 0, KEYEVENTF_KEYUP));

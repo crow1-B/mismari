@@ -6,6 +6,10 @@ pub mod bar;
 pub mod bubble;
 pub mod draw;
 pub mod fonts;
+pub mod forged;
+pub mod icon;
+pub mod panel;
+pub mod pixel;
 pub mod theme;
 
 pub use bar::{BarLayout, Hit};

@@ -21,7 +21,7 @@ use windows::Win32::System::Ole::{SafeArrayAccessData, SafeArrayDestroy, SafeArr
 use windows::Win32::System::Variant::{VARIANT, VT_I4};
 use windows::Win32::UI::Accessibility::{
     AccessibleObjectFromWindow, CUIAutomation, CUIAutomation8, IAccessible, IUIAutomation, IUIAutomation2, IUIAutomationElement,
-    IUIAutomationTextPattern, IUIAutomationTextPattern2, IUIAutomationTextRange, TextPatternRangeEndpoint_Start, TextUnit_Character,
+    IUIAutomationTextPattern, IUIAutomationTextPattern2, IUIAutomationTextRange, TextPatternRangeEndpoint_End, TextPatternRangeEndpoint_Start, TextUnit_Character,
     UIA_TextPattern2Id, UIA_TextPatternId,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -40,11 +40,16 @@ pub struct CaretInfo {
     pub source: &'static str,
     /// The focused field is a password box.
     pub password: bool,
+    /// Text just before and just after the caret, when asked for and the app
+    /// exposes it through UI Automation.
+    pub around: Option<(String, String)>,
 }
 
 pub struct CaretWorker {
-    tx: Sender<u64>,
+    tx: Sender<(u64, bool)>,
 }
+
+const AROUND: i32 = 48;
 
 /// Give the app a moment to process the keystroke before asking where its
 /// caret is; this also merges bursts of fast typing into one lookup.
@@ -54,17 +59,24 @@ impl CaretWorker {
     /// Results are posted to `notify_hwnd` as `WM_APP + msg_offset`, with a
     /// `Box<CaretInfo>` in lParam (reclaim it with [`take`]).
     pub fn spawn(notify_hwnd: isize, msg_offset: u32) -> CaretWorker {
-        let (tx, rx) = channel::<u64>();
+        let (tx, rx) = channel::<(u64, bool)>();
         std::thread::Builder::new()
             .name("caret".into())
             .spawn(move || {
                 let uia = unsafe { init_uia() };
-                while let Ok(mut session) = rx.recv() {
+                while let Ok((mut session, mut want_text)) = rx.recv() {
                     std::thread::sleep(SETTLE);
-                    while let Ok(newer) = rx.try_recv() {
+                    while let Ok((newer, wt)) = rx.try_recv() {
+                        if newer != session {
+                            want_text = false;
+                        }
                         session = newer;
+                        want_text |= wt;
                     }
-                    let info = unsafe { locate(uia.as_ref(), session) };
+                    if want_text {
+                        std::thread::sleep(SETTLE);
+                    }
+                    let info = unsafe { locate(uia.as_ref(), session, want_text) };
                     let ptr = Box::into_raw(Box::new(info));
                     let posted = unsafe {
                         PostMessageW(Some(HWND(notify_hwnd as *mut c_void)), WM_APP + msg_offset, WPARAM(0), LPARAM(ptr as isize))
@@ -79,7 +91,12 @@ impl CaretWorker {
     }
 
     pub fn request(&self, session: u64) {
-        let _ = self.tx.send(session);
+        let _ = self.tx.send((session, false));
+    }
+
+    /// Like [`request`](Self::request), and also reads the text around the caret.
+    pub fn request_with_text(&self, session: u64) {
+        let _ = self.tx.send((session, true));
     }
 }
 
@@ -105,8 +122,8 @@ unsafe fn init_uia() -> Option<IUIAutomation> {
     }
 }
 
-unsafe fn locate(uia: Option<&IUIAutomation>, session: u64) -> CaretInfo {
-    let mut info = CaretInfo { session, rect: None, source: "none", password: false };
+unsafe fn locate(uia: Option<&IUIAutomation>, session: u64, want_text: bool) -> CaretInfo {
+    let mut info = CaretInfo { session, rect: None, source: "none", password: false, around: None };
     unsafe {
         let fg = GetForegroundWindow();
         if fg.is_invalid() {
@@ -150,6 +167,9 @@ unsafe fn locate(uia: Option<&IUIAutomation>, session: u64) -> CaretInfo {
                 info.password = true;
                 info.rect = None;
                 return info;
+            }
+            if want_text {
+                info.around = uia_around(el);
             }
             if info.rect.is_none() {
                 if let Some(r) = uia_caret(el).filter(|r| inside(*r)) {
@@ -204,6 +224,41 @@ unsafe fn uia_caret(el: &IUIAutomationElement) -> Option<Rect> {
             return None;
         }
         range_caret(&sel.GetElement(0).ok()?)
+    }
+}
+
+unsafe fn caret_range(el: &IUIAutomationElement) -> Option<IUIAutomationTextRange> {
+    unsafe {
+        if let Ok(tp2) = el.GetCurrentPatternAs::<IUIAutomationTextPattern2>(UIA_TextPattern2Id) {
+            let mut active = BOOL(0);
+            if let Ok(range) = tp2.GetCaretRange(&mut active) {
+                return Some(range);
+            }
+        }
+        let tp = el.GetCurrentPatternAs::<IUIAutomationTextPattern>(UIA_TextPatternId).ok()?;
+        let sel = tp.GetSelection().ok()?;
+        if sel.Length().ok()? < 1 {
+            return None;
+        }
+        sel.GetElement(0).ok()
+    }
+}
+
+unsafe fn uia_around(el: &IUIAutomationElement) -> Option<(String, String)> {
+    unsafe {
+        let caret = caret_range(el)?;
+        if caret.CompareEndpoints(TextPatternRangeEndpoint_Start, &caret, TextPatternRangeEndpoint_End).ok()? != 0 {
+            return None;
+        }
+        let before = caret.Clone().ok()?;
+        before.MoveEndpointByRange(TextPatternRangeEndpoint_End, &before, TextPatternRangeEndpoint_Start).ok()?;
+        before.MoveEndpointByUnit(TextPatternRangeEndpoint_Start, TextUnit_Character, -AROUND).ok()?;
+        let after = caret.Clone().ok()?;
+        after.MoveEndpointByRange(TextPatternRangeEndpoint_Start, &after, TextPatternRangeEndpoint_End).ok()?;
+        after.MoveEndpointByUnit(TextPatternRangeEndpoint_End, TextUnit_Character, AROUND).ok()?;
+        let b = before.GetText(AROUND * 2).ok()?.to_string();
+        let a = after.GetText(AROUND * 2).ok()?.to_string();
+        Some((b, a))
     }
 }
 
